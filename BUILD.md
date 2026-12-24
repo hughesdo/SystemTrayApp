@@ -242,6 +242,7 @@ See `TEST_URLS.txt` for comprehensive test cases.
    ```
 
 5. **Create ZIP:**
+   - Leave out `SystemTrayApp_Debug.log` - it is your own private log
    - Zip contents of `bin\Release\`
    - Name: `SystemTrayApp_vX.X.zip`
    - Upload to GitHub Releases

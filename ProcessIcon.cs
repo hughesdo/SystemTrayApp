@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Xml.Linq;
 using SystemTrayApp.Properties;
@@ -119,7 +120,8 @@ namespace SystemTrayApp
             //Debug.WriteLine("call LoadUrlsFromXml.");
             //LoadUrlsFromXml();
 
-            previousClipboardText = Clipboard.GetText();
+            // If the clipboard is locked, this stays null and ClipboardCheck sets it later
+            TryGetClipboardText(out previousClipboardText);
 
             // Create a timer to periodically check the clipboard
             Timer clipboardTimer = new Timer();
@@ -409,9 +411,41 @@ namespace SystemTrayApp
         }
 
 
+        /// <summary>
+        /// Reads the clipboard text, tolerating another program having the clipboard open.
+        /// </summary>
+        /// <returns>True if the clipboard was read, false if it was unavailable</returns>
+        private static bool TryGetClipboardText(out string text)
+        {
+            try
+            {
+                text = Clipboard.GetText();
+                return true;
+            }
+            catch (ExternalException ex)
+            {
+                // Usually CLIPBRD_E_CANT_OPEN (0x800401D0); the next timer tick tries again
+                Debug.WriteLine($"Clipboard unavailable: {ex.Message}");
+                text = null;
+                return false;
+            }
+        }
+
         private void ClipboardCheck(object sender, EventArgs e)
         {
-            string currentClipboardText = Clipboard.GetText();
+            string currentClipboardText;
+            if (!TryGetClipboardText(out currentClipboardText))
+            {
+                return;
+            }
+
+            // The startup read failed, so treat what is already there as the
+            // starting point rather than as something newly copied
+            if (previousClipboardText == null)
+            {
+                previousClipboardText = currentClipboardText;
+                return;
+            }
 
             if (currentClipboardText != previousClipboardText)
             {
@@ -420,27 +454,14 @@ namespace SystemTrayApp
                 // Trim whitespace from clipboard text
                 string clipboardText = currentClipboardText.Trim();
 
+                // Never log the clipboard text itself: it can hold passwords
                 LogMessage("=== CLIPBOARD CHANGED ===");
-                LogMessage($"Raw clipboard text: '{currentClipboardText}'");
-                LogMessage($"Trimmed clipboard text: '{clipboardText}'");
-                LogMessage($"Length: {clipboardText.Length} characters");
 
-                // Log each character for debugging invisible characters
-                if (clipboardText.Length > 0 && clipboardText.Length < 200)
-                {
-                    LogMessage($"Character codes: {string.Join(",", clipboardText.Select(c => ((int)c).ToString()))}");
-                }
-
-                bool video = IsTwitterVideoUrl(clipboardText);
-                bool video2 = IsYouTubeVideoUrl(clipboardText);
-
-                LogMessage($"Twitter match result: {video}");
-                LogMessage($"YouTube match result: {video2}");
-
-                if (video || video2)
+                string videoUrl = ExtractVideoUrl(clipboardText);
+                if (videoUrl != null)
                 {
                     LogMessage("✓ VIDEO URL DETECTED - Starting download!");
-                    StartSomeShit(clipboardText);
+                    StartSomeShit(videoUrl);
                 }
                 else
                 {
@@ -452,35 +473,27 @@ namespace SystemTrayApp
         }
 
 
-        public static bool IsTwitterVideoUrl(string input)
+        // The "url" group is the only part that is ever used. It allows nothing beyond
+        // the video ID, so whatever else was copied cannot reach the yt-dlp command line.
+        private const string TwitterPattern = @"(?<url>https://x\.com/i/status/[0-9]+)";
+
+        // Matches youtu.be/ID and youtube.com/watch?v=ID (also www. and m., http or https).
+        // Extra parameters such as &t= or &list= are accepted but dropped.
+        private const string YouTubePattern =
+            @"^(?<url>https?://(www\.|m\.)?(youtube\.com/watch\?v=|youtu\.be/)[A-Za-z0-9_-]+).*$";
+
+        /// <summary>
+        /// Finds a supported video link in the copied text.
+        /// </summary>
+        /// <returns>The link up to and including the video ID, or null if there is none</returns>
+        public static string ExtractVideoUrl(string input)
         {
-            // Define the regex pattern
-            string pattern = @"https://x\.com/i/status/\d+";
-
-            // Use Regex.IsMatch to check if the input matches the pattern
-            bool result = Regex.IsMatch(input, pattern);
-            return result;
-        }
-
-        public static bool IsYouTubeVideoUrl(string input)
-        {
-            // Define regex patterns for various YouTube URL formats
-            // Matches: https://youtu.be/VIDEO_ID
-            //          https://www.youtube.com/watch?v=VIDEO_ID
-            //          https://youtube.com/watch?v=VIDEO_ID
-            //          https://m.youtube.com/watch?v=VIDEO_ID
-            // Also matches http:// variants and additional query parameters
-
-            // Pattern breakdown:
-            // ^https?:\/\/ - starts with http:// or https://
-            // (www\.|m\.)? - optional www. or m. subdomain
-            // (youtube\.com\/watch\?v=[\w-]+|youtu\.be\/[\w-]+) - either format with video ID
-            // .*$ - any additional query parameters or content after
-            string pattern = @"^https?:\/\/(www\.|m\.)?(youtube\.com\/watch\?v=[\w-]+|youtu\.be\/[\w-]+).*$";
-
-            // Use Regex.IsMatch to check if the input matches the pattern
-            bool result = Regex.IsMatch(input, pattern);
-            return result;
+            Match match = Regex.Match(input, TwitterPattern);
+            if (!match.Success)
+            {
+                match = Regex.Match(input, YouTubePattern);
+            }
+            return match.Success ? match.Groups["url"].Value : null;
         }
 
         private bool ClipboardContainsMatchingURL(string clipboardText)
@@ -527,24 +540,14 @@ namespace SystemTrayApp
                 LogMessage("Folder already exists: " + memesFolderPath);
             }
 
-            // Create a batch file with the specified command and parameter
-            string batchFilePath = Path.Combine(memesFolderPath, "DownloadVideo.bat");
-
-            if (!File.Exists(batchFilePath))
+            // Run yt-dlp directly. Going through a batch file would let cmd.exe
+            // interpret characters in the link as commands.
+            LogMessage($"Executing: {ytDlpPath} with parameter: {videourl}");
+            Process.Start(new ProcessStartInfo(ytDlpPath, $"\"{videourl}\"")
             {
-                // Create the batch file if it doesn't exist
-                using (StreamWriter sw = new StreamWriter(batchFilePath))
-                {
-                    sw.WriteLine("@echo off");
-                    sw.WriteLine($"CD \"{memesFolderPath}\"");
-                    sw.WriteLine($"\"{ytDlpPath}\" %1");
-                }
-                LogMessage("Created batch file: " + batchFilePath);
-            }
-
-            // Run the batch file with a URL parameter
-            LogMessage($"Executing: {batchFilePath} with parameter: {videourl}");
-            Process.Start(batchFilePath, $" {videourl}");
+                WorkingDirectory = memesFolderPath,
+                UseShellExecute = false
+            });
             LogMessage("Download process started");
 
             // Show notification to user
