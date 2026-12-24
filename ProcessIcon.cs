@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Xml.Linq;
 using SystemTrayApp.Properties;
@@ -119,7 +120,8 @@ namespace SystemTrayApp
             //Debug.WriteLine("call LoadUrlsFromXml.");
             //LoadUrlsFromXml();
 
-            previousClipboardText = Clipboard.GetText();
+            // If the clipboard is locked, this stays null and ClipboardCheck sets it later
+            TryGetClipboardText(out previousClipboardText);
 
             // Create a timer to periodically check the clipboard
             Timer clipboardTimer = new Timer();
@@ -409,9 +411,41 @@ namespace SystemTrayApp
         }
 
 
+        /// <summary>
+        /// Reads the clipboard text, tolerating another program having the clipboard open.
+        /// </summary>
+        /// <returns>True if the clipboard was read, false if it was unavailable</returns>
+        private static bool TryGetClipboardText(out string text)
+        {
+            try
+            {
+                text = Clipboard.GetText();
+                return true;
+            }
+            catch (ExternalException ex)
+            {
+                // Usually CLIPBRD_E_CANT_OPEN (0x800401D0); the next timer tick tries again
+                Debug.WriteLine($"Clipboard unavailable: {ex.Message}");
+                text = null;
+                return false;
+            }
+        }
+
         private void ClipboardCheck(object sender, EventArgs e)
         {
-            string currentClipboardText = Clipboard.GetText();
+            string currentClipboardText;
+            if (!TryGetClipboardText(out currentClipboardText))
+            {
+                return;
+            }
+
+            // The startup read failed, so treat what is already there as the
+            // starting point rather than as something newly copied
+            if (previousClipboardText == null)
+            {
+                previousClipboardText = currentClipboardText;
+                return;
+            }
 
             if (currentClipboardText != previousClipboardText)
             {
