@@ -75,8 +75,7 @@ URLs 9-12: Should NOT trigger download
 
 Log file should show:
 - "=== CLIPBOARD CHANGED ===" for each copy
-- "YouTube match result: True" for URLs 1-7
-- "Twitter match result: True" for URL 8
 - "✓ VIDEO URL DETECTED" for URLs 1-8
 - "✗ No video URL match" for URLs 9-12
+- Never the copied text itself for URLs 9-12
 
